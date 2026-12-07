@@ -36,6 +36,7 @@ const CHECK_ICON = "type == 'XCUIElementTypeImage' AND name == 'check-circle'"; 
 // Whatnot renamed its buttons (seen 2026-10-07): the name is now a design-system id like
 // "wds.button.content=text-only.size=medium" and the visible text is only in the label.
 // Match on either, so both old and new app versions work.
+const ONLY_COUNTRY = "(type == 'XCUIElementTypeButton' OR type == 'XCUIElementTypeStaticText') AND (name ENDSWITH[c] 'Only Giveaway' OR label ENDSWITH[c] 'Only Giveaway')";
 const ENTER_BUTTON = "type == 'XCUIElementTypeButton' AND (name == 'Enter Giveaway' OR label == 'Enter Giveaway')";
 // For a host you don't follow yet the button is "Follow Host & Enter Giveaway": pressing it also
 // follows them. Only done when the prize is a pack (and not a card); see followAllowed().
@@ -673,6 +674,13 @@ async function enterSteps(msg, attempt, sw) {
   }
   if (!enter) {
     if (await wda.tryFind('predicate string', CHECK_ICON)) return `already entered (checkmark) ${secs()}`;
+    // "DE Only Giveaway" (greyed) in place of Enter: domestic-only from a seller in another country.
+    const only = await wda.tryFind('predicate string', ONLY_COUNTRY);
+    if (only) {
+      const what = await wda.attr(only, 'label').catch(() => null) || 'country only';
+      await closeDetailPage();
+      return `skipped: ${what} - not your country ${secs()}`;
+    }
     if (await wda.tryFind('predicate string', "type == 'XCUIElementTypeStaticText' AND name CONTAINS[c] 'Buyer Appreciation'")) {
       await closeDetailPage();
       return `skipped: buyers only (needs a purchase in this stream) ${secs()}`;
@@ -821,7 +829,7 @@ const RETRY_DELAY = 15000;
 const RETRY_UNTIL = 270;
 const retryAt = new Map(); // message key -> not before this time
 // Results that a retry can't change.
-const FINAL = /^skipped: (not following this host|buyers only)/;
+const FINAL = /^skipped: (not following this host|buyers only|.*Only Giveaway)/;
 const attempts = new Map(); // message key -> tries so far
 let errorStreak = 0;        // consecutive failed rounds
 let outageSince = null;     // when the phone stopped being reachable
