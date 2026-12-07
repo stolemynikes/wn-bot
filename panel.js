@@ -402,6 +402,17 @@ async function handler(req, res) {
     if (req.method === 'POST' && req.url === '/api/stop') return send(200, { result: stopBot() });
     if (req.method === 'POST' && req.url === '/api/pause') return send(200, { result: pauseBot(true) });
     if (req.method === 'POST' && req.url === '/api/resume') return send(200, { result: pauseBot(false) });
+    // WebDriverAgent alone, for a bot running on the other machine (the PC can't start it:
+    // that needs Xcode). Stop only switches it off when no bot runs here.
+    if (req.method === 'POST' && req.url === '/api/wda/start') {
+      if (!MANAGE_WDA) return send(400, { error: 'this machine cannot start WebDriverAgent' });
+      const was = !!wdaChild; startWda();
+      return send(200, { result: was ? 'WebDriverAgent already running' : 'starting WebDriverAgent' });
+    }
+    if (req.method === 'POST' && req.url === '/api/wda/stop') {
+      if (child?.pid || lockedPid()) return send(200, { result: 'a bot runs here, WebDriverAgent stays on' });
+      stopWda(); return send(200, { result: 'WebDriverAgent switched off' });
+    }
     if (req.method === 'POST' && req.url === '/api/renew') return send(200, { result: await renewSignature() });
     send(404, { error: 'not found' });
   } catch (e) {
