@@ -75,31 +75,51 @@ const range = (env, def) => {
   const [a, b] = String(process.env[env] || def).split('-').map(Number);
   return Number.isFinite(a) && Number.isFinite(b) && b >= a ? [a, b] : def.split('-').map(Number);
 };
-const DELAY_OPEN = range('DELAY_OPEN', '1-3.5');    // before tapping the Giveaway tile
-const DELAY_ENTER = range('DELAY_ENTER', '0.5-2');  // before pressing "Enter Giveaway"
+// A person taps the tile and Enter within a second (user, 2026-11-20); these used to be 1-3.5s
+// and 0.5-2s, which cost ~4s per entry.
+const DELAY_OPEN = range('DELAY_OPEN', '0.3-0.8');  // before tapping the Giveaway tile
+const DELAY_ENTER = range('DELAY_ENTER', '0.2-0.6'); // before pressing "Enter Giveaway"
 
 // Tap somewhere inside a rectangle like a finger would: near the middle more often than at the
 // edges, never right on the edge, with a varying press time. No movement while pressed: the
 // Enter Giveaway panel is a draggable sheet, and a moving press can be taken as a drag, which
 // cancels the button tap.
-async function humanTapRect(r) {
+// Hard guard: in Whatnot, never tap below TAP_LIMIT of the screen height. Bid, Custom bid and
+// swipe-to-buy live at the bottom (~90%); the tile, the Enter button (~44% even on the bigger
+// gift card panel) and a poll's ✕ are all higher up. A refused tap is logged and skipped.
+const TAP_LIMIT = Number(process.env.TAP_LIMIT) || 0.6;
+let screenH = null;
+async function tapAllowed(y, what) {
+  if (!screenH) screenH = (await wda.windowSize().catch(() => null))?.height || null;
+  if (!screenH || y <= screenH * TAP_LIMIT) return true;
+  log(`   REFUSED a tap at y=${Math.round(y)} (${Math.round((y / screenH) * 100)}% down the screen) on ${what}: below the safe area`);
+  return false;
+}
+async function humanTapRect(r, what = 'an element') {
+  if (!(await tapAllowed(r.y + r.height / 2, what))) return false;
   if (!HUMAN) return wda.tap(r.x + r.width / 2, r.y + r.height / 2);
   const gauss = () => Math.max(-1, Math.min(1, (Math.random() + Math.random() + Math.random() - 1.5) / 1.5));
   const x = r.x + r.width / 2 + gauss() * r.width * 0.32;
   const y = r.y + r.height / 2 + gauss() * r.height * 0.3;
   const hold = 55 + Math.round(Math.random() * 110);
-  return wda.tapAt(x, y, { holdMs: hold });
+  await wda.tapAt(x, y, { holdMs: hold });
+  return true;
 }
 // Returns false instead of throwing when the element is gone/stale (the stream redrew it between
 // finding and tapping, e.g. because of a spinner); callers then look it up again.
-const humanTap = async (elementId) => {
+const humanTap = async (elementId, what) => {
   const r = await wda.rect(elementId).catch(() => null);
   if (!r || !r.width) return false;
-  await humanTapRect(r).catch(() => {});
-  return true;
+  return humanTapRect(r, what).catch(() => false);
 };
-// Click that tolerates a stale element (returns false instead of throwing).
-const safeClick = (elementId) => wda.click(elementId).then(() => true, () => false);
+// Click that tolerates a stale element (returns false instead of throwing). Also kept out of the
+// bottom of the screen (see tapAllowed).
+const safeClick = async (elementId, what = 'an element') => {
+  const r = await wda.rect(elementId).catch(() => null);
+  if (!r || !r.width) return false;
+  if (!(await tapAllowed(r.y + r.height / 2, what))) return false;
+  return wda.click(elementId).then(() => true, () => false);
+};
 
 // Lines only carry a time, so a date marker goes in whenever the day changes (and at the first
 // line after a start). The panel counts wins per day from these markers.
@@ -306,8 +326,13 @@ async function dismissOverlay() {
 
 // The Enter Giveaway panel is open when its Enter button or its "Terms & Conditions" link is there.
 const TERMS_BUTTON = "type == 'XCUIElementTypeButton' AND (name == 'Terms & Conditions' OR label == 'Terms & Conditions')";
+// The Enter button found by the last check is remembered (with the time), so the bot can tap it
+// right away instead of looking it up again.
+let lastEnter = null;
 async function panelIsOpen() {
-  return !!((await wda.tryFind('predicate string', ANY_ENTER)) || (await wda.tryFind('predicate string', TERMS_BUTTON)));
+  const enter = await wda.tryFind('predicate string', ANY_ENTER);
+  if (enter) { lastEnter = { id: enter, at: Date.now() }; return true; }
+  return !!(await wda.tryFind('predicate string', TERMS_BUTTON));
 }
 // iOS notification banner (seen as "ShortLook.Platter..." elements). While one is on screen the
 // bot can only see the banner, not Whatnot, and a tap could open the notification.
@@ -499,7 +524,18 @@ async function enterSteps(msg, attempt, sw) {
   // giveaway's detail page. So never tap the icon/tile while the panel is open (seen on 2026-10-07:
   // on a slow stream the panel appeared just after the old 3s wait, and the fallback tapped the
   // panel's icon).
-  const openTile = async () => {
+  const openTile = async (fastIcon) => {
+    // Fast path for the first tap: the tile loop just saw the gift icon and no open panel, so
+    // only the checks that prevent harm are done: a notification banner (the tap could open it)
+    // and a poll over the tile (the tap would vote).
+    if (fastIcon) {
+      await waitForBannerGone();
+      await closePoll(' before tapping the tile');
+      if (await humanTap(fastIcon, 'the gift icon')) {
+        if (!sw.tileTapAt) sw.tileTapAt = Date.now();
+        if (await waitForPanel(6000)) { if (!sw.panelSeenAt) sw.panelSeenAt = Date.now(); return true; }
+      }
+    }
     if (await panelIsOpen()) return true;
     // Never tap while a notification banner is on screen (the tap could land on the banner).
     await waitForBannerGone();
@@ -511,20 +547,20 @@ async function enterSteps(msg, attempt, sw) {
     // Gift icon visible = not entered yet: tap it right away (fewest lookups = fastest).
     const icon = await wda.tryFind('predicate string', GIFT_ICON);
     if (icon) {
-      await humanTap(icon);
+      await humanTap(icon, 'the gift icon');
       if (!sw.tileTapAt) sw.tileTapAt = Date.now();
     } else {
       const text = await wda.tryFind('predicate string', TILE);
       if (!text) return false;
       if (await wda.tryFind('predicate string', CHECK_ICON)) return 'entered';
-      await humanTap(text);
+      await humanTap(text, 'the tile');
       if (!sw.tileTapAt) sw.tileTapAt = Date.now();
     }
     if (await waitForPanel(6000)) { if (!sw.panelSeenAt) sw.panelSeenAt = Date.now(); return true; }
     // Fallback taps, only if the panel really isn't there (checked right before each tap).
     if (await panelIsOpen()) return true;
     const icon2 = await wda.tryFind('predicate string', GIFT_ICON);
-    if (icon2 && !(await panelIsOpen()) && await safeClick(icon2)) {
+    if (icon2 && !(await panelIsOpen()) && await safeClick(icon2, 'the gift icon')) {
       if (await waitForPanel(4000)) {
         log('   (human tap did not open the panel; plain tap on the icon did)');
         return true;
@@ -532,7 +568,7 @@ async function enterSteps(msg, attempt, sw) {
     }
     if (await panelIsOpen()) return true;
     const text2 = await wda.tryFind('predicate string', TILE);
-    if (text2 && !(await panelIsOpen()) && await safeClick(text2)) {
+    if (text2 && !(await panelIsOpen()) && await safeClick(text2, 'the tile')) {
       if (await waitForPanel(4000)) {
         log('   (opened the panel via the tile text)');
         return true;
@@ -542,7 +578,8 @@ async function enterSteps(msg, attempt, sw) {
   };
   // Fast path: just tap. Most of the time this opens the Enter panel straight away.
   // (If the panel was already open, there's nothing to tap.)
-  let opened = panelAlready ? true : await openTile();
+  lastEnter = null;
+  let opened = panelAlready ? true : await openTile(gift);
 
   // Slow path, only if that didn't work: something may be covering or hiding the tile (a spinning
   // block, a poll, a slow stream), or a lookup simply failed for a moment on a busy stream.
@@ -595,7 +632,8 @@ async function enterSteps(msg, attempt, sw) {
   }
 
   // The panel can be recognised (Terms & Conditions) a moment before its Enter button is: wait for it.
-  let enter = await wda.waitFor('predicate string', ANY_ENTER, { timeout: 4000, interval: 300 });
+  let enter = lastEnter && Date.now() - lastEnter.at < 1500 ? lastEnter.id
+    : await wda.waitFor('predicate string', ANY_ENTER, { timeout: 4000, interval: 300 });
   sw.mark('button');
   if (isGiftCard(msg)) {
     await wda.sleep(800); // let the (bigger) gift card panel finish sliding up
@@ -622,8 +660,10 @@ async function enterSteps(msg, attempt, sw) {
   await (afterSpin() ? wda.sleep(200) : pause(...DELAY_ENTER));
   sw.mark('pause');
   await waitForBannerGone();
-  // The panel may have closed while waiting: look again, reopen the tile once if needed.
-  enter = await wda.tryFind('predicate string', ANY_ENTER);
+  // Tap the button found a moment ago: one call (its position) instead of a new lookup + position.
+  // If the panel closed meanwhile, the element is gone and this fails: reopen below.
+  let enterRect = await wda.rect(enter).catch(() => null);
+  if (!enterRect || !enterRect.width) enter = null;
   if (!enter) {
     log('   the Enter panel closed while waiting - opening it again...');
     await saveDebug(msg, 'panel-gone');
@@ -638,13 +678,14 @@ async function enterSteps(msg, attempt, sw) {
     await saveDebug(msg, enter ? 'reopened' : 'gave-up-panel-gone');
     sw.mark('panel');
     if (!enter) return `skipped: "Enter Giveaway" panel closed while waiting ${secs()}`;
-    await (afterSpin() ? wda.sleep(200) : pause(0.5, 2));
+    await (afterSpin() ? wda.sleep(200) : pause(...DELAY_ENTER));
     sw.mark('pause');
+    enterRect = await wda.rect(enter).catch(() => null);
   }
-  if (!(await humanTap(enter))) {
+  if (!enterRect || !(await humanTapRect(enterRect, 'the Enter button').catch(() => false))) {
     // The button was redrawn between finding and tapping: find it again and tap.
     const fresh = await wda.tryFind('predicate string', ANY_ENTER);
-    if (fresh) await humanTap(fresh);
+    if (fresh) await humanTap(fresh, 'the Enter button');
   }
   sw.tapAt = Date.now();
   sw.mark('tap');
@@ -655,7 +696,7 @@ async function enterSteps(msg, attempt, sw) {
   if (!check) {
     const stillThere = await wda.tryFind('predicate string', ANY_ENTER);
     if (stillThere) {
-      await safeClick(stillThere);
+      await safeClick(stillThere, 'the Enter button');
       check = await wda.waitFor('predicate string', CHECK_ICON, { timeout: 5000, interval: 400 });
       if (check) log('   (human tap on Enter did not register; plain tap did)');
     }
