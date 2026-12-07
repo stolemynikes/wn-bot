@@ -409,6 +409,13 @@ async function handler(req, res) {
       const was = !!wdaChild; startWda();
       return send(200, { result: was ? 'WebDriverAgent already running' : 'starting WebDriverAgent' });
     }
+    // The PC asks this when the phone stayed unreachable although WebDriverAgent "runs" here.
+    if (req.method === 'POST' && req.url === '/api/wda/restart') {
+      if (!MANAGE_WDA) return send(400, { error: 'this machine cannot start WebDriverAgent' });
+      if (!wdaChild) { startWda(); return send(200, { result: 'starting WebDriverAgent' }); }
+      const old = wdaChild; old.restartQueued = true; old.once('exit', () => startWda()); stopWda();
+      return send(200, { result: 'restarting WebDriverAgent' });
+    }
     if (req.method === 'POST' && req.url === '/api/wda/stop') {
       if (child?.pid || lockedPid()) return send(200, { result: 'a bot runs here, WebDriverAgent stays on' });
       stopWda(); return send(200, { result: 'WebDriverAgent switched off' });
