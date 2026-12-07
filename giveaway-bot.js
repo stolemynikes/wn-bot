@@ -682,6 +682,12 @@ async function enterSteps(msg, attempt, sw) {
       await closeDetailPage();
       return `skipped: buyers only (needs a purchase in this stream) ${secs()}`;
     }
+    if (isGiftCard(msg)) {
+      // The app refuses this account too (the UK account did): no point retrying.
+      const file = await saveDebug(msg, 'giftcard-no-button');
+      await closeDetailPage();
+      return `skipped: gift card - not eligible on this account ${secs()} (saved ${file})`;
+    }
     await spinCheck();
     const file = await saveDebug(msg, 'gave-up-no-button');
     return `skipped: "Enter Giveaway" button did not appear ${secs()} (saved ${file})`;
@@ -826,7 +832,7 @@ const RETRY_DELAY = 15000;
 const RETRY_UNTIL = 270;
 const retryAt = new Map(); // message key -> not before this time
 // Results that a retry can't change.
-const FINAL = /^skipped: (not following this host|buyers only|.*Only Giveaway)/;
+const FINAL = /^skipped: (not following this host|buyers only|.*Only Giveaway|gift card - not eligible)/;
 const attempts = new Map(); // message key -> tries so far
 let errorStreak = 0;        // consecutive failed rounds
 let outageSince = null;     // when the phone stopped being reachable
