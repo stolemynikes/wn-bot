@@ -39,15 +39,14 @@ const CHECK_ICON = "type == 'XCUIElementTypeImage' AND name == 'check-circle'"; 
 const ONLY_COUNTRY = "(type == 'XCUIElementTypeButton' OR type == 'XCUIElementTypeStaticText') AND (name ENDSWITH[c] 'Only Giveaway' OR label ENDSWITH[c] 'Only Giveaway')";
 const ENTER_BUTTON = "type == 'XCUIElementTypeButton' AND (name == 'Enter Giveaway' OR label == 'Enter Giveaway')";
 // For a host you don't follow yet the button is "Follow Host & Enter Giveaway": pressing it also
-// follows them. Only done when the prize is a pack (and not a card); see followAllowed().
+// follows them. Only done when the prize is a pack (and not a card) or a gift card; see followAllowed().
 const FOLLOW_ENTER = "type == 'XCUIElementTypeButton' AND (name BEGINSWITH 'Follow Host' OR label BEGINSWITH 'Follow Host') AND (name CONTAINS 'Enter Giveaway' OR label CONTAINS 'Enter Giveaway')";
 const ANY_ENTER = `(${ENTER_BUTTON}) OR (${FOLLOW_ENTER})`;
 const prizeOf = (msg) => (msg.key.split('\n').map((l) => l.trim()).filter(Boolean)[1] || '');
-// Gift Card giveaways (e.g. "£5 Whatnot Gift Card #14"): joining them failed once for an unknown
-// reason (2026-11-21). Until that is understood the bot only opens their panel, saves a screenshot
-// and every button and text on screen, and does NOT tap Enter (test agreed 2026-12-07).
+// Whatnot Gift Card giveaways (e.g. "€5 Whatnot Gift Card #39"). Entered like any other. The UK
+// account was not eligible for them (reason unknown); the NL account is, once it follows the host.
 const isGiftCard = (msg) => /gift\s*card/i.test(prizeOf(msg)) || /gift\s*card/i.test(msg.title || '');
-const followAllowed = (msg) => /pack/i.test(prizeOf(msg)) && !/card/i.test(prizeOf(msg));
+const followAllowed = (msg) => isGiftCard(msg) || (/pack/i.test(prizeOf(msg)) && !/card/i.test(prizeOf(msg)));
 // White "spinning" blocks in the middle of the stream (e.g. "Assigning Break Spot for: <buyer>",
 // randomisers, wheels) hide the tile for a while and can't be closed: recognised by these words.
 // SPIN_TEXT overrides them (comma-separated).
@@ -660,17 +659,15 @@ async function enterSteps(msg, attempt, sw) {
   let enter = lastEnter && Date.now() - lastEnter.at < 1500 ? lastEnter.id
     : await wda.waitFor('predicate string', ANY_ENTER, { timeout: 4000, interval: 300 });
   sw.mark('button');
-  if (isGiftCard(msg)) {
-    await wda.sleep(800); // let the (bigger) gift card panel finish sliding up
-    const file = await saveDebug(msg, 'giftcard-test');
-    log(`   gift card test: panel captured, Enter NOT tapped (${enter ? 'an Enter button was found' : 'no Enter button found'})`);
-    await closeDetailPage();
-    return `skipped: gift card test - captured the panel, did not enter ${secs()} (saved ${file})`;
+  if (isGiftCard(msg) && enter) {
+    // The gift card panel is bigger and slides up slower; its Enter button sits lower (~44%).
+    await wda.sleep(500);
+    enter = await wda.tryFind('predicate string', ANY_ENTER) || enter;
   }
   if (enter && !sw.buttonAt) sw.buttonAt = Date.now();
   if (enter && await wda.tryFind('predicate string', FOLLOW_ENTER)) {
-    if (!followAllowed(msg)) return `skipped: not following this host, and the prize is not a pack ("${prizeOf(msg).slice(0, 60)}") ${secs()}`;
-    log('   host not followed yet - "Follow Host & Enter" (prize is a pack)');
+    if (!followAllowed(msg)) return `skipped: not following this host, and the prize is not a pack or gift card ("${prizeOf(msg).slice(0, 60)}") ${secs()}`;
+    log(`   host not followed yet - "Follow Host & Enter" (prize is ${isGiftCard(msg) ? 'a gift card' : 'a pack'})`);
   }
   if (!enter) {
     if (await wda.tryFind('predicate string', CHECK_ICON)) return `already entered (checkmark) ${secs()}`;
