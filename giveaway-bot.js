@@ -404,6 +404,7 @@ function stopwatch() {
       const now = Date.now();
       steps[name] = Math.round(((steps[name] || 0) + (now - prev) / 1000) * 10) / 10;
       prev = now;
+      publishCurrent(this, { step: name });
     },
     steps: () => steps,
   };
@@ -417,12 +418,35 @@ const fmtSteps = (sw) => [
 // Whatnot stays open between giveaways. Its floating mini-player over Bark doesn't matter:
 // the session is tied to Bark (so Bark's screen is read) and links are opened directly.
 let lastTiming = null; // the stopwatch of the last attempt, for attempts.jsonl
+// The attempt in progress, for the control panel's "now entering" card: rewritten at every step,
+// and once more with the result. Small and local, so cheap to write.
+const CURRENT_FILE = path.join(__dirname, 'current-attempt.json');
+function publishCurrent(sw, extra = {}) {
+  if (!sw || !sw.msg) return;
+  const msg = sw.msg;
+  try {
+    fs.writeFileSync(CURRENT_FILE, JSON.stringify({
+      seller: (/Giveaway — (\S+) 🎁/.exec(msg.title) || [])[1] || null,
+      prize: prizeOf(msg),
+      giveaway: (msg.title.match(/#\d+/) || [null])[0],
+      stream: (/\/live\/([0-9a-f-]+)/.exec(msg.url) || [])[1] || null,
+      sent: (/Sent (\d\d:\d\d:\d\d)/.exec(msg.key) || [])[1] || null,
+      attempt: sw.attempt, startedAt: new Date(sw.t0).toISOString(), at: new Date().toISOString(),
+      steps: sw.steps(), spinning: !!sw.spinSince, ...extra,
+    }));
+  } catch {}
+}
 async function enterGiveaway(msg, attempt = 1) {
   const sw = stopwatch();
+  sw.msg = msg; sw.attempt = attempt;
   lastTiming = sw;
   currentSw = sw;
+  publishCurrent(sw, { step: 'start' });
   let result;
-  try { result = await enterSteps(msg, attempt, sw); } finally { currentSw = null; }
+  try { result = await enterSteps(msg, attempt, sw); } finally {
+    currentSw = null;
+    publishCurrent(sw, { done: true, result: (result || 'error').replace(/ \(saved [^)]*\)/, '').slice(0, 160) });
+  }
   const steps = fmtSteps(sw);
   return steps ? `${result} [${steps}]` : result;
 }
@@ -447,10 +471,10 @@ async function enterSteps(msg, attempt, sw) {
   // stayed), wherever in the attempt that happens.
   const spinCheck = async () => {
     const on = await isSpinning();
-    if (on && !sw.spinSince) { sw.spinSince = Date.now(); log('   a spinning block is on screen - waiting for it to finish...'); }
+    if (on && !sw.spinSince) { sw.spinSince = Date.now(); log('   a spinning block is on screen - waiting for it to finish...'); publishCurrent(sw); }
     if (!on && sw.spinSince) {
       log(`   spinning block gone after ${((Date.now() - sw.spinSince) / 1000).toFixed(1)}s`);
-      sw.spinSince = null; sw.spinEnd = Date.now();
+      sw.spinSince = null; sw.spinEnd = Date.now(); publishCurrent(sw);
     }
     return on;
   };
@@ -760,6 +784,8 @@ function recordAttempt(msg, attempt, result) {
     gapBefore: lastAttemptEnd && sw ? Math.round((sw.t0 - lastAttemptEnd) / 100) / 10 : null,
     pauseBefore: lastPauseAfter != null ? Math.round(lastPauseAfter / 100) / 10 : null,
     seller: m[1] || null,
+    prize: prizeOf(msg) || null,
+    sent: (/Sent (\d\d:\d\d:\d\d)/.exec(msg.key) || [])[1] || null,
     giveaway: (msg.title.match(/#\d+/) || [null])[0],
     stream: (/\/live\/([0-9a-f-]+)/.exec(msg.url) || [])[1] || null,
     attempt,

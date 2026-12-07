@@ -342,6 +342,44 @@ async function status() {
   };
 }
 
+// For the combined control panel (served by the watcher, which proxies here): the attempt in
+// progress, today's attempts from attempts.jsonl and today's wins.
+function localDay(d = new Date()) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+function feed() {
+  const today = localDay();
+  let current = null;
+  try {
+    const c = JSON.parse(fs.readFileSync(path.join(DIR, 'current-attempt.json'), 'utf8'));
+    // Only while the bot runs, and a finished attempt only for a few seconds (the panel animates it).
+    const age = Date.now() - new Date(c.at).getTime();
+    if ((child?.pid || lockedPid()) && (!c.done || age < 6000)) current = c;
+  } catch {}
+  const attempts = [];
+  try {
+    const lines = fs.readFileSync(path.join(DIR, 'attempts.jsonl'), 'utf8').split('\n');
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (!lines[i]) continue;
+      let r; try { r = JSON.parse(lines[i]); } catch { continue; }
+      if (r.type !== 'attempt') continue;
+      const d = localDay(new Date(r.at));
+      if (d < today) break;
+      if (d !== today) continue;
+      attempts.push({ at: r.at, seller: r.seller, prize: r.prize || null, giveaway: r.giveaway, stream: r.stream,
+        attempt: r.attempt, outcome: r.outcome, reason: r.reason, total: r.total, steps: r.steps,
+        spinWait: r.spinWait, sent: r.sent || null, shots: (r.shots || []).map((x) => ({ tag: x.tag, file: x.file })) });
+    }
+  } catch {}
+  let lines = [];
+  try { lines = fs.readFileSync(LOG_FILE, 'utf8').split(/\r?\n/).filter(Boolean); } catch {}
+  const wins = winsList(lines).filter((w) => w.day === today);
+  const month = today.slice(0, 7);
+  return { today, current, attempts: attempts.reverse(), wins,
+    winsMonth: winsList(lines).filter((w) => (w.day || '').startsWith(month)).length,
+    running: !!(child?.pid || lockedPid()), paused: pausedSince };
+}
+
 // ---- http ----------------------------------------------------------------------
 // Read on every request, so a new panel design shows up on reload without restarting the panel
 // (a restart would also stop the bot and WebDriverAgent).
@@ -352,6 +390,14 @@ async function handler(req, res) {
   try {
     if (req.method === 'GET' && req.url === '/') return res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(fs.readFileSync(PAGE));
     if (req.method === 'GET' && req.url === '/api/status') return send(200, await status());
+    if (req.method === 'GET' && req.url.startsWith('/api/feed')) return send(200, feed());
+    // Debug screenshots of an attempt, for the control panel (file names only, no paths).
+    const dm = /^\/api\/debug\/([\w.-]+\.(?:jpg|png))$/.exec(req.url);
+    if (req.method === 'GET' && dm) {
+      const f = path.join(DIR, 'debug', dm[1]);
+      if (!fs.existsSync(f)) return send(404, { error: 'not found' });
+      return res.writeHead(200, { 'Content-Type': dm[1].endsWith('.png') ? 'image/png' : 'image/jpeg', 'Cache-Control': 'max-age=86400' }).end(fs.readFileSync(f));
+    }
     if (req.method === 'POST' && req.url === '/api/start') return send(200, { result: startBot() });
     if (req.method === 'POST' && req.url === '/api/stop') return send(200, { result: stopBot() });
     if (req.method === 'POST' && req.url === '/api/pause') return send(200, { result: pauseBot(true) });
