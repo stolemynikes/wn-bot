@@ -42,6 +42,10 @@ const ENTER_BUTTON = "type == 'XCUIElementTypeButton' AND (name == 'Enter Giveaw
 const FOLLOW_ENTER = "type == 'XCUIElementTypeButton' AND (name BEGINSWITH 'Follow Host' OR label BEGINSWITH 'Follow Host') AND (name CONTAINS 'Enter Giveaway' OR label CONTAINS 'Enter Giveaway')";
 const ANY_ENTER = `(${ENTER_BUTTON}) OR (${FOLLOW_ENTER})`;
 const prizeOf = (msg) => (msg.key.split('\n').map((l) => l.trim()).filter(Boolean)[1] || '');
+// Gift Card giveaways (e.g. "£5 Whatnot Gift Card #14"): joining them failed once for an unknown
+// reason (2026-11-21). Until that is understood the bot only opens their panel, saves a screenshot
+// and every button and text on screen, and does NOT tap Enter (test agreed 2026-12-07).
+const isGiftCard = (msg) => /gift\s*card/i.test(prizeOf(msg)) || /gift\s*card/i.test(msg.title || '');
 const followAllowed = (msg) => /pack/i.test(prizeOf(msg)) && !/card/i.test(prizeOf(msg));
 // White "spinning" blocks in the middle of the stream (e.g. "Assigning Break Spot for: <buyer>",
 // randomisers, wheels) hide the tile for a while and can't be closed: recognised by these words.
@@ -186,7 +190,8 @@ async function readBark() {
 const DEBUG_KEEP = 300;
 function pruneDebug(dir) {
   try {
-    const shots = fs.readdirSync(dir).filter((f) => /\.(png|jpg)$/.test(f)).sort();
+    // Gift card test captures are kept until looked at.
+    const shots = fs.readdirSync(dir).filter((f) => /\.(png|jpg)$/.test(f) && !f.includes('-giftcard-')).sort();
     for (const f of shots.slice(0, Math.max(0, shots.length - DEBUG_KEEP))) {
       const b = f.slice(0, -4);
       for (const ext of ['.png', '.jpg', '.txt', '.xml.gz']) fs.rmSync(path.join(dir, b + ext), { force: true });
@@ -218,9 +223,15 @@ async function saveDebug(msg, tag = 'gave-up') {
       } catch {}
     }
     // The full screen layout is slow to fetch on a busy stream: only when giving up.
-    if (!tag.startsWith('gave-up')) return finish();
+    if (!tag.startsWith('gave-up') && !tag.startsWith('giftcard')) return finish();
     const src = await wda.source();
     fs.writeFileSync(base + '.xml.gz', zlib.gzipSync(src));
+    if (tag.startsWith('giftcard')) {
+      // Everything a person would see: every button and text with its position.
+      const seen = src.split('\n').filter((l) => /XCUIElementType(Button|StaticText)/.test(l) && /visible="true"/.test(l));
+      fs.writeFileSync(base + '.txt', `${msg.title}\n${msg.url}\n\n-- visible buttons and texts:\n${seen.map((l) => l.trim()).join('\n')}\n`);
+      return finish();
+    }
     const tileLines = src.split('\n').filter((l) => /x="3[3-9]\d"|x="4[01]\d"/.test(l) && /y="(1[5-9]\d|2[0-5]\d)"/.test(l));
     // Buttons in the top part of the screen: shows what might be covering the tile (e.g. a poll's ⓧ).
     const topButtons = src.split('\n').filter((l) => /XCUIElementTypeButton/.test(l) && /y="([0-9]|[1-9]\d|[1-4]\d\d)"/.test(l));
@@ -586,6 +597,13 @@ async function enterSteps(msg, attempt, sw) {
   // The panel can be recognised (Terms & Conditions) a moment before its Enter button is: wait for it.
   let enter = await wda.waitFor('predicate string', ANY_ENTER, { timeout: 4000, interval: 300 });
   sw.mark('button');
+  if (isGiftCard(msg)) {
+    await wda.sleep(800); // let the (bigger) gift card panel finish sliding up
+    const file = await saveDebug(msg, 'giftcard-test');
+    log(`   gift card test: panel captured, Enter NOT tapped (${enter ? 'an Enter button was found' : 'no Enter button found'})`);
+    await closeDetailPage();
+    return `skipped: gift card test - captured the panel, did not enter ${secs()} (saved ${file})`;
+  }
   if (enter && !sw.buttonAt) sw.buttonAt = Date.now();
   if (enter && await wda.tryFind('predicate string', FOLLOW_ENTER)) {
     if (!followAllowed(msg)) return `skipped: not following this host, and the prize is not a pack ("${prizeOf(msg).slice(0, 60)}") ${secs()}`;
