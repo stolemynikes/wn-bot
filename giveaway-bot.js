@@ -39,7 +39,7 @@ const CHECK_ICON = "type == 'XCUIElementTypeImage' AND name == 'check-circle'"; 
 const ONLY_COUNTRY = "(type == 'XCUIElementTypeButton' OR type == 'XCUIElementTypeStaticText') AND (name ENDSWITH[c] 'Only Giveaway' OR label ENDSWITH[c] 'Only Giveaway')";
 const ENTER_BUTTON = "type == 'XCUIElementTypeButton' AND (name == 'Enter Giveaway' OR label == 'Enter Giveaway')";
 // For a host you don't follow yet the button is "Follow Host & Enter Giveaway": pressing it also
-// follows them. Only done when the prize is a pack (and not a card) or a gift card; see followAllowed().
+// follows them. Only done when the prize is a pack (and not a card), a gift card or cash; see followAllowed().
 const FOLLOW_ENTER = "type == 'XCUIElementTypeButton' AND (name BEGINSWITH 'Follow Host' OR label BEGINSWITH 'Follow Host') AND (name CONTAINS 'Enter Giveaway' OR label CONTAINS 'Enter Giveaway')";
 const ANY_ENTER = `(${ENTER_BUTTON}) OR (${FOLLOW_ENTER})`;
 const prizeOf = (msg) => (msg.key.split('\n').map((l) => l.trim()).filter(Boolean)[1] || '');
@@ -50,7 +50,10 @@ const isGiftCard = (msg) => /gift\s*card/i.test(prizeOf(msg)) || /gift\s*card/i.
 // without a restart. Other giveaways are passed over and logged as "filtered".
 const MODE_FILE = path.join(__dirname, 'bot-mode.json');
 const giftOnly = () => { try { return !!JSON.parse(fs.readFileSync(MODE_FILE, 'utf8')).giftOnly; } catch { return false; } };
-const followAllowed = (msg) => isGiftCard(msg) || (/pack/i.test(prizeOf(msg)) && !/card/i.test(prizeOf(msg)));
+// Cash prizes ("£10 cash", "€5 PayPal", "$20", "10 euro"): worth following a host for, like gift cards.
+const CASH = /\b(cash|pay\s*pal|tikkie|money|geld|store\s*credit|whatnot\s*credit)\b|^\s*[€£$]\s?\d+([.,]\d+)?\s*(cash|credit|voucher|euro|eur|gbp|usd)?\s*(#\d+)?\s*$|^\s*\d+([.,]\d+)?\s*(euro|eur|pounds?|gbp|dollars?|usd)\b/i;
+const isCash = (msg) => CASH.test(prizeOf(msg)) || CASH.test(msg.title || '');
+const followAllowed = (msg) => isGiftCard(msg) || isCash(msg) || (/pack/i.test(prizeOf(msg)) && !/card/i.test(prizeOf(msg)));
 // White "spinning" blocks in the middle of the stream (e.g. "Assigning Break Spot for: <buyer>",
 // randomisers, wheels) hide the tile for a while and can't be closed: recognised by these words.
 // SPIN_TEXT overrides them (comma-separated).
@@ -670,8 +673,8 @@ async function enterSteps(msg, attempt, sw) {
   }
   if (enter && !sw.buttonAt) sw.buttonAt = Date.now();
   if (enter && await wda.tryFind('predicate string', FOLLOW_ENTER)) {
-    if (!followAllowed(msg)) return `skipped: not following this host, and the prize is not a pack or gift card ("${prizeOf(msg).slice(0, 60)}") ${secs()}`;
-    log(`   host not followed yet - "Follow Host & Enter" (prize is ${isGiftCard(msg) ? 'a gift card' : 'a pack'})`);
+    if (!followAllowed(msg)) return `skipped: not following this host, and the prize is not a pack, gift card or cash ("${prizeOf(msg).slice(0, 60)}") ${secs()}`;
+    log(`   host not followed yet - "Follow Host & Enter" (prize is ${isGiftCard(msg) ? 'a gift card' : isCash(msg) ? 'cash' : 'a pack'})`);
   }
   if (!enter) {
     if (await wda.tryFind('predicate string', CHECK_ICON)) return `already entered (checkmark) ${secs()}`;
