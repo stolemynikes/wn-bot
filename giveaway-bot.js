@@ -46,6 +46,10 @@ const prizeOf = (msg) => (msg.key.split('\n').map((l) => l.trim()).filter(Boolea
 // Whatnot Gift Card giveaways (e.g. "€5 Whatnot Gift Card #39"). Entered like any other. The UK
 // account was not eligible for them (reason unknown); the NL account is, once it follows the host.
 const isGiftCard = (msg) => /gift\s*card/i.test(prizeOf(msg)) || /gift\s*card/i.test(msg.title || '');
+// "Gift cards only" mode, switched in the panel (bot-mode.json); read every round, so it applies
+// without a restart. Other giveaways are passed over and logged as "filtered".
+const MODE_FILE = path.join(__dirname, 'bot-mode.json');
+const giftOnly = () => { try { return !!JSON.parse(fs.readFileSync(MODE_FILE, 'utf8')).giftOnly; } catch { return false; } };
 const followAllowed = (msg) => isGiftCard(msg) || (/pack/i.test(prizeOf(msg)) && !/card/i.test(prizeOf(msg)));
 // White "spinning" blocks in the middle of the stream (e.g. "Assigning Break Spot for: <buyer>",
 // randomisers, wheels) hide the tile for a while and can't be closed: recognised by these words.
@@ -996,6 +1000,15 @@ async function connect() {
         }
         if (msg.kind === 'ignore') {
           log(`   (ignored: ${msg.title})`);
+          markSeen(msg.key);
+          continue;
+        }
+        if (giftOnly() && !isGiftCard(msg)) {
+          log(`   (gift cards only: passed over ${msg.title})`);
+          writeRow({ type: 'attempt', at: new Date().toISOString(), seller: (/Giveaway — (\S+) 🎁/.exec(msg.title) || [])[1] || null,
+            prize: prizeOf(msg) || null, sent: (/Sent (\d\d:\d\d:\d\d)/.exec(msg.key) || [])[1] || null,
+            giveaway: (msg.title.match(/#\d+/) || [null])[0], stream: (/\/live\/([0-9a-f-]+)/.exec(msg.url) || [])[1] || null,
+            attempt: 1, outcome: 'filtered', reason: 'gift cards only mode is on' });
           markSeen(msg.key);
           continue;
         }

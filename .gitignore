@@ -24,3 +24,4 @@ node_modules/
 attempts.jsonl
 archive/
 current-attempt.json
+bot-mode.json

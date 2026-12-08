@@ -129,6 +129,9 @@ function pauseBot(on) {
   return on ? 'pausing: the current giveaway is finished first, then the phone is yours' : 'resumed';
 }
 
+const MODE_FILE = path.join(DIR, 'bot-mode.json');
+const giftOnly = () => { try { return !!JSON.parse(fs.readFileSync(MODE_FILE, 'utf8')).giftOnly; } catch { return false; } };
+
 function startBot() {
   if (child || lockedPid()) return 'already running';
   if (!WDA_URLS.length) return 'cannot start: phone-ip.txt / tailscale-ip.txt missing';
@@ -377,7 +380,7 @@ function feed() {
   const month = today.slice(0, 7);
   return { today, current, attempts: attempts.reverse(), wins,
     winsMonth: winsList(lines).filter((w) => (w.day || '').startsWith(month)).length,
-    running: !!(child?.pid || lockedPid()), paused: pausedSince };
+    running: !!(child?.pid || lockedPid()), paused: pausedSince, giftOnly: giftOnly() };
 }
 
 // ---- http ----------------------------------------------------------------------
@@ -400,6 +403,13 @@ async function handler(req, res) {
     }
     if (req.method === 'POST' && req.url === '/api/start') return send(200, { result: startBot() });
     if (req.method === 'POST' && req.url === '/api/stop') return send(200, { result: stopBot() });
+    // "Gift cards only": the bot reads bot-mode.json every round, so this applies at once.
+    if (req.method === 'POST' && req.url === '/api/mode') {
+      const body = await new Promise((ok) => { let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => ok(b)); });
+      let giftOnly = false; try { giftOnly = !!JSON.parse(body || '{}').giftOnly; } catch {}
+      fs.writeFileSync(MODE_FILE, JSON.stringify({ giftOnly }));
+      return send(200, { result: giftOnly ? 'gift cards only: other giveaways are passed over' : 'all giveaways again', giftOnly });
+    }
     if (req.method === 'POST' && req.url === '/api/pause') return send(200, { result: pauseBot(true) });
     if (req.method === 'POST' && req.url === '/api/resume') return send(200, { result: pauseBot(false) });
     // WebDriverAgent alone, for a bot running on the other machine (the PC can't start it:
